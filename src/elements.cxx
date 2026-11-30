@@ -2001,6 +2001,12 @@ Element* String::search_element(LispE* lisp, Element* valeur, long ix) {
 
 Element* Stringbyte::search_element(LispE* lisp, Element* valeur, long ix) {
     string val = valeur->toString(lisp);
+    //ix is a character position, like the result: it is converted into a byte position
+    if (ix > 0) {
+        ix = lisp->handlingutf8->charTobyte(content, ix);
+        if (ix == -1)
+            return null_;
+    }
     ix =  content.find(val, ix);
     return (ix == -1)?null_:lisp->provideInteger(lisp->handlingutf8->byteTochar(content, ix));
 }
@@ -2058,8 +2064,31 @@ Element* String::search_all_elements(LispE* lisp, Element* valeur, long ix) {
 
 Element* Stringbyte::search_all_elements(LispE* lisp, Element* valeur, long ix) {
     string val = valeur->toString(lisp);
-    ix =  content.find(val, ix);
-    return s_findall(lisp,content, val, ix);
+    long sz = val.size();
+    if (!sz)
+        return emptylist_;
+    //ix is a character position, like the results: it is converted into a byte position
+    if (ix > 0) {
+        ix = lisp->handlingutf8->charTobyte(content, ix);
+        if (ix == -1)
+            return emptylist_;
+    }
+    long pos = content.find(val, ix);
+    if (pos == -1)
+        return emptylist_;
+    //each byte position is turned into a character position, counting from the previous one
+    Integers* liste = lisp->provideIntegers();
+    long last_byte = 0;
+    long last_char = 0;
+    string sub;
+    while (pos != -1) {
+        sub = content.substr(last_byte, pos - last_byte);
+        last_char += lisp->handlingutf8->byteTochar(sub, sub.size());
+        last_byte = pos;
+        liste->liste.push_back(last_char);
+        pos = content.find(val, pos + sz);
+    }
+    return liste;
 }
 
 //------------------------------------------------------------------------------------------
@@ -2075,6 +2104,12 @@ Element* String::count_all_elements(LispE* lisp, Element* valeur, long ix) {
 
 Element* Stringbyte::count_all_elements(LispE* lisp, Element* valeur, long ix) {
     string val = valeur->toString(lisp);
+    //ix is a character position: it is converted into a byte position
+    if (ix > 0) {
+        ix = lisp->handlingutf8->charTobyte(content, ix);
+        if (ix == -1)
+            return zero_value;
+    }
     ix =  content.find(val, ix);
     return s_count(lisp,content, val, ix);
 }
@@ -2199,9 +2234,20 @@ Element* String::search_reverse(LispE* lisp, Element* valeur, long ix) {
 
 Element* Stringbyte::search_reverse(LispE* lisp, Element* valeur, long ix) {
     string val = valeur->toString(lisp);
-    ix =  content.rfind(val, content.size() - ix);
-    ix = lisp->handlingutf8->byteTochar(content, ix);
-    return (ix == -1)?null_:lisp->provideInteger(ix);
+    //ix is a number of characters, counted from the end, as in String::search_reverse:
+    //the search starts at character (size - ix), converted into a byte position
+    long from = string::npos;
+    if (ix > 0) {
+        long nb = lisp->handlingutf8->byteTochar(content, content.size()) - ix;
+        if (nb >= 0)
+            from = lisp->handlingutf8->charTobyte(content, nb);
+    }
+    else
+        from = content.size() - ix;
+    ix =  content.rfind(val, from);
+    if (ix == -1)
+        return null_;
+    return lisp->provideInteger(lisp->handlingutf8->byteTochar(content, ix));
 }
 
 //------------------------------------------------------------------------------------------
