@@ -381,7 +381,8 @@ Element* List_imaginary_eval::eval(LispE* lisp) {
 
 Element* List_integer_eval::eval(LispE* lisp) {
     Element* value = liste[1]->eval(lisp);
-    Element* element = lisp->provideInteger(value->asInteger());
+    //a longinteger_ beyond 64 bits is an error (checkInteger), not a saturated value
+    Element* element = lisp->provideInteger(value->type == t_longinteger?value->checkInteger(lisp):value->asInteger());
     value->release();
     return element;
 }
@@ -5918,6 +5919,11 @@ Element* List_sum_eval::eval(LispE* lisp) {
             first_element->release();
             return v?lisp->provideShort(v):zero_value;
         }
+        case t_longintegers: {
+            Element* v = ((LongIntegers*)first_element)->sum(lisp);
+            first_element->release();
+            return v;
+        }
         case t_integers: {
             li_long v = ((Integers*)first_element)->liste.sum();
             first_element->release();
@@ -5991,6 +5997,11 @@ Element* List_product_eval::eval(LispE* lisp) {
             int16_t v = ((Shorts*)first_element)->liste.product();
             first_element->release();
             return v?lisp->provideShort(v):zero_value;
+        }
+        case t_longintegers: {
+            Element* v = ((LongIntegers*)first_element)->product(lisp);
+            first_element->release();
+            return v;
         }
         case t_integers: {
             li_long v = ((Integers*)first_element)->liste.product();

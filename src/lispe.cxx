@@ -33,7 +33,7 @@ void decrement_total() {
     total_objects--;
 }
 
-static std::string version = "1.2026.11.30.19.22";
+static std::string version = "1.2026.12.6.10.46";
 string LispVersion() {
     return version;
 }
@@ -448,6 +448,7 @@ void Delegation::initialisation(LispE* lisp) {
     set_instruction(l_slice, "slice@", P_THREE,  new List_slice_eval());
     set_instruction(l_short, "short", P_TWO, &List::evall_converttoshort, new List_converttoshort_eval());
     set_instruction(l_integer, "integer", P_TWO, &List::evall_converttointeger, new List_integer_eval());
+    set_instruction(l_longinteger, "longinteger", P_TWO, &List::evall_longinteger);
     set_instruction(l_enumerate, "enum", P_TWO | P_THREE, new List_enumerate_eval());
     set_instruction(l_float, "float", P_TWO, &List::evall_converttofloat, new List_converttofloat_eval());
     set_instruction(l_complex, "complex", P_THREE, &List::evall_complex, new List_complex_eval());
@@ -549,6 +550,7 @@ void Delegation::initialisation(LispE* lisp) {
     set_instruction(l_shorts, "shorts", P_ATLEASTONE,  new List_shorts_eval());
     set_instruction(l_swap, "swap", P_THREE|P_FOUR,  new List_swap_eval());
     set_instruction(l_integers, "integers", P_ATLEASTONE,  new List_integers_eval());
+    set_instruction(l_longintegers, "longintegers", P_ATLEASTONE, &List::evall_longintegers);
     set_instruction(l_irange, "irange", P_TWO | P_THREE | P_FOUR,  new List_irange_eval());
     set_instruction(l_irangein, "irangein", P_TWO | P_THREE | P_FOUR,  new List_irangein_eval());
     set_instruction(l_join, "join", P_TWO | P_THREE,  new List_join_eval());
@@ -854,10 +856,12 @@ void Delegation::initialisation(LispE* lisp) {
     code_to_string[t_floats] = U"floats_";
     code_to_string[t_numbers] = U"numbers_";
     code_to_string[t_integer] = U"integer_";
+    code_to_string[t_longinteger] = U"longinteger_";
     code_to_string[t_complex] = U"complex_";
     code_to_string[t_short] = U"short_";
     code_to_string[t_strings] = U"strings_";
     code_to_string[t_integers] = U"integers_";
+    code_to_string[t_longintegers] = U"longintegers_";
     code_to_string[t_stringbytes] = U"stringbytes_";
     code_to_string[t_shorts] = U"shorts_";
     code_to_string[t_list] = U"list_";
@@ -3979,6 +3983,7 @@ Element* LispE::size() {
 Element* List::evall_memory(LispE* lisp) {
     return lisp->size();
 }
+
 
 
 

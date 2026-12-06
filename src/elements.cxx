@@ -1157,6 +1157,89 @@ Element* Complexe::invert_sign(LispE* lisp) {
     return c;
 }
 
+//------------------------------------------------------------------------------------------
+// LongInteger: comparisons and conversions (the arithmetic is in maths.cxx)
+//------------------------------------------------------------------------------------------
+int LongInteger::compare_with(Element* e) {
+    if (e->type == t_longinteger)
+        return content.compare(((LongInteger*)e)->content);
+    if (e->isFloating()) {
+        //exact: the integer part of the floating value is compared as a Bignum, then its fractional part
+        double d = e->asNumber();
+        if (std::isnan(d))
+            return 2;
+        if (std::isinf(d))
+            return (d > 0)?-1:1;
+        Bignum b;
+        b.set(d);
+        int c = content.compare(b);
+        if (c)
+            return c;
+        double fraction = d - std::trunc(d);
+        return (fraction > 0)?-1:(fraction < 0);
+    }
+    if (e->isNumber())
+        return content.compare(Bignum(e->asInteger()));
+    return 2;
+}
+
+bool LongInteger::egal(Element* e) {
+    return (compare_with(e) == 0);
+}
+
+Element* LongInteger::equal(LispE* lisp, Element* e) {
+    return booleans_[compare_with(e) == 0];
+}
+
+Element* LongInteger::less(LispE* lisp, Element* e) {
+    return booleans_[compare_with(e) == -1];
+}
+
+Element* LongInteger::lessorequal(LispE* lisp, Element* e) {
+    int c = compare_with(e);
+    return booleans_[c == -1 || c == 0];
+}
+
+Element* LongInteger::more(LispE* lisp, Element* e) {
+    return booleans_[compare_with(e) == 1];
+}
+
+Element* LongInteger::moreorequal(LispE* lisp, Element* e) {
+    int c = compare_with(e);
+    return booleans_[c == 0 || c == 1];
+}
+
+Element* LongInteger::compare(LispE* lisp, Element* e) {
+    int c = compare_with(e);
+    if (c == 2)
+        throw new Errorstack(lisp, "Error: cannot compare these values");
+    return lisp->delegation->_COMPARE_BOOLEANS[(c == 0) + (c < 0) * 2];
+}
+
+Element* LongInteger::invert_sign(LispE* lisp) {
+    if (!status) {
+        content.negate();
+        return this;
+    }
+    LongInteger* r = new LongInteger(content);
+    r->content.negate();
+    return r;
+}
+
+Element* LongInteger::negate(LispE* lisp) {
+    return booleans_[content.isZero()];
+}
+
+li_long LongInteger::checkInteger(LispE* lisp) {
+    if (!content.fits())
+        throw new Errorstack(lisp, "Error: this longinteger_ is too large for an integer_");
+    return content.toLong();
+}
+
+int16_t LongInteger::checkShort(LispE* lisp) {
+    return (int16_t)checkInteger(lisp);
+}
+
 Element* Integer::invert_sign(LispE* lisp) {
     if (!status) {
         content *= -1;
@@ -2657,14 +2740,20 @@ Element* Stringbyte::equal(LispE* lisp, Element* e) {
 }
 
 Element* Number::equal(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger)
+        return booleans_[e->egal(this)];
     return booleans_[(e->isNumber() && content == e->asNumber())];
 }
 
 Element* Float::equal(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger)
+        return booleans_[e->egal(this)];
     return booleans_[(e->isNumber() && content == e->asFloat())];
 }
 
 Element* Short::equal(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger)
+        return booleans_[e->egal(this)];
     return booleans_[(e->isFloating()?asFloat() == e->asFloat():(e->isNumber() && content == e->asShort()))];
 }
 
@@ -2673,6 +2762,8 @@ Element* Complexe::equal(LispE* lisp, Element* e) {
 }
 
 Element* Integer::equal(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger)
+        return booleans_[e->egal(this)];
     return booleans_[(e->isFloating()?asNumber() == e->asNumber():(e->isNumber() && content == e->asInteger()))];
 }
 
@@ -2697,14 +2788,20 @@ bool Stringbyte::egal(Element* e) {
 }
 
 bool Number::egal(Element* e) {
+    if (e->type == t_longinteger)
+        return e->egal(this);
     return (e->isNumber() && content == e->asNumber());
 }
 
 bool Float::egal(Element* e) {
+    if (e->type == t_longinteger)
+        return e->egal(this);
     return (e->isNumber() && content == e->asFloat());
 }
 
 bool Short::egal(Element* e) {
+    if (e->type == t_longinteger)
+        return e->egal(this);
     return (e->isFloating()?asFloat() == e->asFloat():(e->isNumber() && content == e->asShort()));
 }
 
@@ -2714,6 +2811,8 @@ bool Complexe::egal(Element* e) {
 
                       
 bool Integer::egal(Element* e) {
+    if (e->type == t_longinteger)
+        return e->egal(this);
     return(e->isFloating()?asNumber() == e->asNumber():(e->isNumber() && content == e->asInteger()));
 }
 
@@ -2784,54 +2883,98 @@ Element* Stringbyte::moreorequal(LispE* lisp, Element* e) {
 
 
 Element* Number::less(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger)
+        return booleans_[((LongInteger*)e)->compare_with(this) == 1];
     return booleans_[content < e->asNumber()];
 }
 
 Element* Number::compare(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        int c = ((LongInteger*)e)->compare_with(this);
+        if (c == 2)
+            throw new Errorstack(lisp, "Error: cannot compare these values");
+        c = -c;
+        return lisp->delegation->_COMPARE_BOOLEANS[(c == 0) + (c < 0) * 2];
+    }
     double v = e->asNumber();
     int16_t test = (content == v) + (content < v) * 2;
     return lisp->delegation->_COMPARE_BOOLEANS[test];
 }
 
 Element* Float::less(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger)
+        return booleans_[((LongInteger*)e)->compare_with(this) == 1];
     return booleans_[content < e->asFloat()];
 }
 
 Element* Float::compare(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        int c = ((LongInteger*)e)->compare_with(this);
+        if (c == 2)
+            throw new Errorstack(lisp, "Error: cannot compare these values");
+        c = -c;
+        return lisp->delegation->_COMPARE_BOOLEANS[(c == 0) + (c < 0) * 2];
+    }
     float v = e->asFloat();
     int16_t test = (content == v) + (content < v) * 2;
     return lisp->delegation->_COMPARE_BOOLEANS[test];
 }
 
 Element* Float::lessorequal(LispE* lisp, Element* e){
+    if (e->type == t_longinteger) {
+        int c = ((LongInteger*)e)->compare_with(this);
+        return booleans_[c == 0 || c == 1];
+    }
     return booleans_[content <= e->asFloat()];
 }
 
 Element* Number::lessorequal(LispE* lisp, Element* e){
+    if (e->type == t_longinteger) {
+        int c = ((LongInteger*)e)->compare_with(this);
+        return booleans_[c == 0 || c == 1];
+    }
     return booleans_[content <= e->asNumber()];
 }
 
 Element* Float::more(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger)
+        return booleans_[((LongInteger*)e)->compare_with(this) == -1];
     return booleans_[content > e->asFloat()];
 }
 
 Element* Number::more(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger)
+        return booleans_[((LongInteger*)e)->compare_with(this) == -1];
     return booleans_[content > e->asNumber()];
 }
 
 Element* Float::moreorequal(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        int c = ((LongInteger*)e)->compare_with(this);
+        return booleans_[c == 0 || c == -1];
+    }
     return booleans_[content >= e->asFloat()];
 }
 
 Element* Number::moreorequal(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        int c = ((LongInteger*)e)->compare_with(this);
+        return booleans_[c == 0 || c == -1];
+    }
     return booleans_[content >= e->asNumber()];
 }
 
 Element* Integer::less(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger)
+        return booleans_[((LongInteger*)e)->compare_with(this) > 0];
     return (e->isFloating()?booleans_[asNumber() < e->asNumber()]:booleans_[content < e->asInteger()]);
 }
 
 Element* Integer::compare(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        int c = -((LongInteger*)e)->compare_with(this);
+        return lisp->delegation->_COMPARE_BOOLEANS[(c == 0) + (c < 0) * 2];
+    }
     li_long v = e->asInteger();
     int16_t test = (content == v) + (content < v) * 2;
     return lisp->delegation->_COMPARE_BOOLEANS[test];
@@ -2858,6 +3001,10 @@ Element* Complexe::less(LispE* lisp, Element* e) {
 }
 
 Element* Short::compare(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        int c = -((LongInteger*)e)->compare_with(this);
+        return lisp->delegation->_COMPARE_BOOLEANS[(c == 0) + (c < 0) * 2];
+    }
     int16_t v = e->asShort();
     int16_t test = (content == v) + (content < v) * 2;
     return lisp->delegation->_COMPARE_BOOLEANS[test];
@@ -2873,10 +3020,14 @@ Element* Complexe::compare(LispE* lisp, Element* e) {
 }
 
 Element* Short::less(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger)
+        return booleans_[((LongInteger*)e)->compare_with(this) > 0];
     return (e->isFloating()?booleans_[asFloat() < e->asFloat()]:booleans_[content < e->asShort()]);
 }
 
 Element* Short::lessorequal(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger)
+        return booleans_[((LongInteger*)e)->compare_with(this) >= 0];
     return (e->isFloating()?booleans_[asFloat() <= e->asFloat()]:booleans_[content <= e->asShort()]);
 }
 
@@ -2885,17 +3036,25 @@ Element* Complexe::lessorequal(LispE* lisp, Element* e) {
 }
 
 Element* Integer::lessorequal(LispE* lisp, Element* e){
+    if (e->type == t_longinteger)
+        return booleans_[((LongInteger*)e)->compare_with(this) >= 0];
     return (e->isFloating()?booleans_[asNumber() <= e->asNumber()]:booleans_[content <= e->asInteger()]);
 }
 
 Element* Integer::more(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger)
+        return booleans_[((LongInteger*)e)->compare_with(this) < 0];
     return (e->isFloating()?booleans_[asNumber() > e->asNumber()]:booleans_[content > e->asInteger()]);}
 
 Element* Integer::moreorequal(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger)
+        return booleans_[((LongInteger*)e)->compare_with(this) <= 0];
     return (e->isFloating()?booleans_[asNumber() >= e->asNumber()]:booleans_[content >= e->asInteger()]);
 }
 
 Element* Short::more(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger)
+        return booleans_[((LongInteger*)e)->compare_with(this) < 0];
     return (e->isFloating()?booleans_[asFloat() > e->asFloat()]:booleans_[content > e->asShort()]);
 }
 
@@ -2904,6 +3063,8 @@ Element* Complexe::more(LispE* lisp, Element* e) {
 }
 
 Element* Short::moreorequal(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger)
+        return booleans_[((LongInteger*)e)->compare_with(this) <= 0];
     return (e->isFloating()?booleans_[asFloat() >= e->asFloat()]:booleans_[content >= e->asShort()]);
 }
 

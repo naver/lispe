@@ -9380,6 +9380,162 @@ Element* Short::newTensor(LispE* lisp, List* l) {
     return f;
 }
 
+//------------------------------------------------------------------------------------------
+// longinteger and longintegers (see LongInteger in elements.h and LongIntegers in listes.h)
+//------------------------------------------------------------------------------------------
+//v as a new longinteger_: a number, or a string of digits ("123456789012345678901234567890")
+static Element* convert_to_longinteger(LispE* lisp, Element* v) {
+    Bignum b;
+    switch (v->type) {
+        case t_longinteger:
+            return new LongInteger(((LongInteger*)v)->content);
+        case t_short:
+        case t_integer:
+            return new LongInteger(v->asInteger());
+        case t_float:
+        case t_number:
+            if (!b.set(v->asNumber()))
+                throw new Errorstack(lisp, "Error: longinteger cannot convert an infinite value or nan");
+            return new LongInteger(b);
+        default:
+            if (v->isString()) {
+                string s = v->toString(lisp);
+                if (!b.set(s))
+                    throw new Errorstack(lisp, "Error: longinteger: '" + s + "' is not an integer");
+                return new LongInteger(b);
+            }
+    }
+    throw new Errorstack(lisp, "Error: longinteger expects a number or a string of digits");
+}
 
+Element* List::evall_longinteger(LispE* lisp) {
+    Element* value = liste[1]->eval(lisp);
+    Element* element;
+    try {
+        element = convert_to_longinteger(lisp, value);
+    }
+    catch (Error* err) {
+        value->release();
+        throw err;
+    }
+    value->release();
+    return element;
+}
 
+//(longintegers 1 "2..." (list 3 4)): the values, a list being flattened, become longinteger_
+Element* List::evall_longintegers(LispE* lisp) {
+    long listsz = liste.size();
+    LongIntegers* n = new LongIntegers;
+    Element* values = null_;
+    try {
+        for (long e = 1; e < listsz; e++) {
+            values = liste[e]->eval(lisp);
+            if (values->isList()) {
+                for (long i = 0; i < values->size(); i++)
+                    n->append(convert_to_longinteger(lisp, values->index(i)));
+            }
+            else
+                n->append(convert_to_longinteger(lisp, values));
+            values->release();
+            values = null_;
+        }
+    }
+    catch (Error* err) {
+        values->release();
+        n->release();
+        throw err;
+    }
+    return n;
+}
 
+void LongIntegers::append(Element* e) {
+    if (e->type != t_longinteger && e->isNumber() && e->type != t_complex) {
+        Bignum b;
+        if (e->isFloating())
+            b.set(e->asNumber());
+        else
+            b.set(e->asInteger());
+        e->release();
+        e = new LongInteger(b);
+    }
+    liste.push_element(e);
+}
+
+//Each element is a distinct copy: a LongInteger is modified in place by the arithmetic
+Element* LongIntegers::newInstance(Element* v) {
+    if (v->type != t_longinteger)
+        return List::newInstance(v);
+    LongIntegers* l = new LongIntegers;
+    for (long i = 0; i < size(); i++)
+        l->append(new LongInteger(((LongInteger*)v)->content));
+    return l;
+}
+
+Element* LongIntegers::fullcopy() {
+    if (liste.marking)
+        return liste.object;
+    liste.marking = true;
+    LongIntegers* l = new LongIntegers;
+    liste.object = l;
+    for (long i = 0; i < liste.size(); i++)
+        l->append(liste[i]->fullcopy());
+    liste.marking = false;
+    return l;
+}
+
+Element* LongIntegers::copyatom(LispE* lisp, uint16_t s) {
+    if (liste.shared(status) < s)
+        return this;
+    LongIntegers* l = new LongIntegers;
+    for (long i = 0; i < liste.size(); i++)
+        l->append(liste[i]->copyatom(lisp, s));
+    release();
+    return l;
+}
+
+Element* LongIntegers::copying(bool duplicate) {
+    if (!is_protected() && !duplicate)
+        return this;
+    LongIntegers* l = new LongIntegers;
+    for (long i = 0; i < liste.size(); i++)
+        l->append(liste[i]->copying(false));
+    return l;
+}
+
+Element* LongIntegers::duplicate_constant(LispE* lisp) {
+    if (status == s_constant) {
+        LongIntegers* l = new LongIntegers;
+        for (long i = 0; i < liste.size(); i++)
+            l->append(liste[i]->copying(true));
+        return l;
+    }
+    return this;
+}
+
+//The value of an element as a Bignum (an element that is not a longinteger_ is an integer)
+static void longintegers_value(LispE* lisp, Element* e, Bignum& b) {
+    if (e->type == t_longinteger)
+        b = ((LongInteger*)e)->content;
+    else
+        b.set(e->checkInteger(lisp));
+}
+
+Element* LongIntegers::sum(LispE* lisp) {
+    LongInteger* r = new LongInteger((li_long)0);
+    Bignum b;
+    for (long i = 0; i < liste.size(); i++) {
+        longintegers_value(lisp, liste[i], b);
+        r->content.add(b);
+    }
+    return r;
+}
+
+Element* LongIntegers::product(LispE* lisp) {
+    LongInteger* r = new LongInteger((li_long)1);
+    Bignum b;
+    for (long i = 0; i < liste.size(); i++) {
+        longintegers_value(lisp, liste[i], b);
+        r->content.multiply(b);
+    }
+    return r;
+}

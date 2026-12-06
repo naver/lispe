@@ -988,7 +988,515 @@ Element* Number::rightshift(LispE* lisp, Element* e)  {
     return lisp->provideNumber(d.v);
 }
 
+//------------------------------------------------------------------------------------------
+// Bignum: arithmetic of the longinteger_ (see elements.h)
+//------------------------------------------------------------------------------------------
+static const uint64_t bignum_base = 1000000000;
+//Below this number of digits (in base 10^9), the school multiplication is faster than Karatsuba
+static const size_t bignum_karatsuba = 40;
+typedef std::vector<uint32_t> bignum_digits;
+
+static inline void bignum_trim(bignum_digits& a) {
+    while (!a.empty() && !a.back())
+        a.pop_back();
+}
+
+static int bignum_compare_abs(const bignum_digits& a, const bignum_digits& b) {
+    if (a.size() != b.size())
+        return (a.size() < b.size())?-1:1;
+    for (long i = (long)a.size() - 1; i >= 0; i--) {
+        if (a[i] != b[i])
+            return (a[i] < b[i])?-1:1;
+    }
+    return 0;
+}
+
+//a += b * base^offset
+static void bignum_add_abs(bignum_digits& a, const bignum_digits& b, size_t offset = 0) {
+    if (a.size() < b.size() + offset)
+        a.resize(b.size() + offset, 0);
+    uint64_t carry = 0;
+    size_t i = 0;
+    for (; i < b.size(); i++) {
+        uint64_t s = (uint64_t)a[i + offset] + b[i] + carry;
+        carry = (s >= bignum_base);
+        a[i + offset] = (uint32_t)(carry?s - bignum_base:s);
+    }
+    for (i += offset; carry && i < a.size(); i++) {
+        uint64_t s = (uint64_t)a[i] + carry;
+        carry = (s >= bignum_base);
+        a[i] = (uint32_t)(carry?s - bignum_base:s);
+    }
+    if (carry)
+        a.push_back((uint32_t)carry);
+}
+
+//a -= b, with |a| >= |b|
+static void bignum_subtract_abs(bignum_digits& a, const bignum_digits& b) {
+    int64_t borrow = 0;
+    size_t i = 0;
+    for (; i < b.size(); i++) {
+        int64_t s = (int64_t)a[i] - b[i] - borrow;
+        borrow = (s < 0);
+        a[i] = (uint32_t)(borrow?s + bignum_base:s);
+    }
+    for (; borrow && i < a.size(); i++) {
+        int64_t s = (int64_t)a[i] - borrow;
+        borrow = (s < 0);
+        a[i] = (uint32_t)(borrow?s + bignum_base:s);
+    }
+    bignum_trim(a);
+}
+
+static void bignum_multiply_school(const bignum_digits& a, const bignum_digits& b, bignum_digits& r) {
+    r.assign(a.size() + b.size(), 0);
+    for (size_t i = 0; i < a.size(); i++) {
+        if (!a[i])
+            continue;
+        uint64_t carry = 0;
+        uint64_t ai = a[i];
+        for (size_t j = 0; j < b.size(); j++) {
+            uint64_t cur = r[i + j] + ai * b[j] + carry;
+            r[i + j] = (uint32_t)(cur % bignum_base);
+            carry = cur / bignum_base;
+        }
+        for (size_t k = i + b.size(); carry; k++) {
+            uint64_t cur = r[k] + carry;
+            r[k] = (uint32_t)(cur % bignum_base);
+            carry = cur / bignum_base;
+        }
+    }
+    bignum_trim(r);
+}
+
+//Karatsuba: a*b = z2*B^2k + z1*B^k + z0, with z1 = (a0+a1)(b0+b1) - z0 - z2
+static void bignum_multiply_abs(const bignum_digits& a, const bignum_digits& b, bignum_digits& r) {
+    if (a.empty() || b.empty()) {
+        r.clear();
+        return;
+    }
+    if (a.size() < bignum_karatsuba || b.size() < bignum_karatsuba) {
+        bignum_multiply_school(a, b, r);
+        return;
+    }
+    size_t k = std::max(a.size(), b.size()) / 2;
+    bignum_digits a0(a.begin(), a.begin() + std::min(k, a.size()));
+    bignum_digits b0(b.begin(), b.begin() + std::min(k, b.size()));
+    bignum_digits a1, b1;
+    if (a.size() > k)
+        a1.assign(a.begin() + k, a.end());
+    if (b.size() > k)
+        b1.assign(b.begin() + k, b.end());
+    bignum_trim(a0);
+    bignum_trim(b0);
+    bignum_digits z0, z1, z2;
+    bignum_multiply_abs(a0, b0, z0);
+    bignum_multiply_abs(a1, b1, z2);
+    bignum_add_abs(a0, a1);
+    bignum_add_abs(b0, b1);
+    bignum_multiply_abs(a0, b0, z1);
+    bignum_subtract_abs(z1, z0);
+    bignum_subtract_abs(z1, z2);
+    r = z0;
+    bignum_add_abs(r, z1, k);
+    bignum_add_abs(r, z2, 2 * k);
+    bignum_trim(r);
+}
+
+//a *= m (m < base), then a += add
+static void bignum_multiply_small(bignum_digits& a, uint64_t m) {
+    uint64_t carry = 0;
+    for (size_t i = 0; i < a.size(); i++) {
+        uint64_t cur = a[i] * m + carry;
+        a[i] = (uint32_t)(cur % bignum_base);
+        carry = cur / bignum_base;
+    }
+    if (carry)
+        a.push_back((uint32_t)carry);
+}
+
+//a /= d (0 < d < base); returns the remainder
+static uint64_t bignum_divide_small(bignum_digits& a, uint64_t d) {
+    uint64_t remainder = 0;
+    for (long i = (long)a.size() - 1; i >= 0; i--) {
+        uint64_t cur = a[i] + remainder * bignum_base;
+        a[i] = (uint32_t)(cur / d);
+        remainder = cur % d;
+    }
+    bignum_trim(a);
+    return remainder;
+}
+
+//Knuth, The Art of Computer Programming, vol. 2, 4.3.1, algorithm D (b not empty)
+static void bignum_divmod_abs(const bignum_digits& a, const bignum_digits& b, bignum_digits& q, bignum_digits& r) {
+    if (bignum_compare_abs(a, b) < 0) {
+        q.clear();
+        r = a;
+        return;
+    }
+    if (b.size() == 1) {
+        q = a;
+        uint64_t rest = bignum_divide_small(q, b[0]);
+        r.clear();
+        if (rest)
+            r.push_back((uint32_t)rest);
+        return;
+    }
+    size_t n = b.size();
+    size_t m = a.size() - n;
+    //normalisation: the leading digit of v is at least base/2
+    uint64_t d = bignum_base / ((uint64_t)b[n - 1] + 1);
+    bignum_digits u = a;
+    bignum_digits v = b;
+    bignum_multiply_small(u, d);
+    bignum_multiply_small(v, d);
+    u.resize(m + n + 1, 0);
+    q.assign(m + 1, 0);
+    uint64_t vtop = v[n - 1], vnext = v[n - 2];
+    for (long j = (long)m; j >= 0; j--) {
+        uint64_t num = (uint64_t)u[j + n] * bignum_base + u[j + n - 1];
+        uint64_t qhat = num / vtop;
+        uint64_t rhat = num % vtop;
+        while (qhat >= bignum_base || qhat * vnext > rhat * bignum_base + u[j + n - 2]) {
+            qhat--;
+            rhat += vtop;
+            if (rhat >= bignum_base)
+                break;
+        }
+        //u[j..j+n] -= qhat * v
+        uint64_t carry = 0;
+        int64_t borrow = 0;
+        for (size_t i = 0; i < n; i++) {
+            uint64_t p = qhat * v[i] + carry;
+            carry = p / bignum_base;
+            int64_t t = (int64_t)u[i + j] - (int64_t)(p % bignum_base) - borrow;
+            borrow = (t < 0);
+            u[i + j] = (uint32_t)(borrow?t + bignum_base:t);
+        }
+        int64_t t = (int64_t)u[j + n] - (int64_t)carry - borrow;
+        if (t < 0) {
+            //qhat was one too many: v is added back
+            qhat--;
+            uint64_t c = 0;
+            for (size_t i = 0; i < n; i++) {
+                uint64_t s = (uint64_t)u[i + j] + v[i] + c;
+                c = (s >= bignum_base);
+                u[i + j] = (uint32_t)(c?s - bignum_base:s);
+            }
+            t += bignum_base + c;
+            if (t >= (int64_t)bignum_base)
+                t -= bignum_base;
+        }
+        u[j + n] = (uint32_t)t;
+        q[j] = (uint32_t)qhat;
+    }
+    bignum_trim(q);
+    r.assign(u.begin(), u.begin() + n);
+    bignum_trim(r);
+    bignum_divide_small(r, d);
+}
+
+void Bignum::set(li_long v) {
+    digits.clear();
+    negative = (v < 0);
+    uint64_t u = negative?(uint64_t)(-(v + 1)) + 1:(uint64_t)v;
+    while (u) {
+        digits.push_back((uint32_t)(u % bignum_base));
+        u /= bignum_base;
+    }
+}
+
+bool Bignum::set(double d) {
+    if (!std::isfinite(d))
+        return false;
+    d = std::trunc(d);
+    if (std::fabs(d) < 9.0e18) {
+        set((li_long)d);
+        return true;
+    }
+    //exact: d = mantissa * 2^exponent, with a mantissa of 53 bits (here, exponent >= 0)
+    bool neg = (d < 0);
+    int exponent;
+    double m = std::frexp(std::fabs(d), &exponent);
+    set((li_long)std::ldexp(m, 53));
+    Bignum two((li_long)2);
+    two.power((uint64_t)(exponent - 53));
+    multiply(two);
+    negative = neg;
+    return true;
+}
+
+bool Bignum::set(std::string s) {
+    long i = 0, sz = s.size();
+    while (i < sz && (unsigned char)s[i] <= 32)
+        i++;
+    bool neg = false;
+    if (i < sz && (s[i] == '-' || s[i] == '+'))
+        neg = (s[i++] == '-');
+    long first = i;
+    while (i < sz && s[i] >= '0' && s[i] <= '9')
+        i++;
+    long last = i;
+    while (i < sz && (unsigned char)s[i] <= 32)
+        i++;
+    if (first == last || i != sz)
+        return false;
+    digits.clear();
+    //from the end, nine decimal digits at a time
+    for (long end = last; end > first; end -= 9) {
+        long start = std::max(first, end - 9);
+        uint32_t v = 0;
+        for (long k = start; k < end; k++)
+            v = v * 10 + (s[k] - '0');
+        digits.push_back(v);
+    }
+    bignum_trim(digits);
+    negative = neg && !digits.empty();
+    return true;
+}
+
+bool Bignum::fits() const {
+    if (digits.size() > 3)
+        return false;
+    if (digits.size() == 3 && digits[2] > 9)
+        return false;
+    uint64_t v = 0;
+    for (long i = (long)digits.size() - 1; i >= 0; i--)
+        v = v * bignum_base + digits[i];
+    return negative?(v <= 9223372036854775808ULL):(v <= 9223372036854775807ULL);
+}
+
+li_long Bignum::toLong() const {
+    uint64_t v = 0;
+    for (long i = (long)digits.size() - 1; i >= 0; i--)
+        v = v * bignum_base + digits[i];
+    return negative?(li_long)(0 - v):(li_long)v;
+}
+
+double Bignum::toDouble() const {
+    double v = 0;
+    for (long i = (long)digits.size() - 1; i >= 0; i--)
+        v = v * bignum_base + digits[i];
+    return negative?-v:v;
+}
+
+std::string Bignum::toString() const {
+    if (digits.empty())
+        return "0";
+    std::string s;
+    if (negative)
+        s = "-";
+    s += std::to_string(digits.back());
+    char buffer[16];
+    for (long i = (long)digits.size() - 2; i >= 0; i--) {
+        snprintf(buffer, 16, "%09u", digits[i]);
+        s += buffer;
+    }
+    return s;
+}
+
+int Bignum::compare(const Bignum& b) const {
+    if (negative != b.negative)
+        return negative?-1:1;
+    int c = bignum_compare_abs(digits, b.digits);
+    return negative?-c:c;
+}
+
+void Bignum::add(const Bignum& b) {
+    if (negative == b.negative) {
+        bignum_add_abs(digits, b.digits);
+        return;
+    }
+    //different signs: the smallest magnitude is subtracted from the largest
+    if (bignum_compare_abs(digits, b.digits) >= 0)
+        bignum_subtract_abs(digits, b.digits);
+    else {
+        bignum_digits r = b.digits;
+        bignum_subtract_abs(r, digits);
+        digits = r;
+        negative = b.negative;
+    }
+    if (digits.empty())
+        negative = false;
+}
+
+void Bignum::subtract(const Bignum& b) {
+    Bignum m = b;
+    m.negate();
+    add(m);
+}
+
+void Bignum::multiply(const Bignum& b) {
+    bignum_digits r;
+    bignum_multiply_abs(digits, b.digits, r);
+    negative = (negative != b.negative) && !r.empty();
+    digits = r;
+}
+
+bool Bignum::divmod(const Bignum& b, Bignum& quotient, Bignum& remainder) const {
+    if (b.digits.empty())
+        return false;
+    bignum_digits q, r;
+    bignum_divmod_abs(digits, b.digits, q, r);
+    quotient.digits = q;
+    quotient.negative = (negative != b.negative) && !q.empty();
+    remainder.digits = r;
+    remainder.negative = negative && !r.empty();
+    return true;
+}
+
+void Bignum::power(uint64_t exponent) {
+    Bignum result((li_long)1);
+    Bignum x = *this;
+    while (exponent) {
+        if (exponent & 1)
+            result.multiply(x);
+        exponent >>= 1;
+        if (exponent)
+            x.multiply(x);
+    }
+    *this = result;
+}
+
+//------------------------------------------------------------------------------------------
+// LongInteger: the arithmetic of the longinteger_
+// The other operand: a longinteger_, an integer_ or a short_ (exact), or a floating value (the result is then a number_)
+// As for Integer, the value is modified in place, except for a constant
+//------------------------------------------------------------------------------------------
+//The other operand as a Bignum (false if it is a floating value)
+static bool longinteger_operand(LispE* lisp, Element* e, Bignum& b) {
+    if (e->type == t_longinteger) {
+        b = ((LongInteger*)e)->content;
+        return true;
+    }
+    if (e->isFloating())
+        return false;
+    b.set(e->checkInteger(lisp));
+    return true;
+}
+
+static inline LongInteger* longinteger_receiver(LongInteger* l) {
+    return (l->status == s_constant)?new LongInteger(l->content):l;
+}
+
+//A longinteger_ with a list: a longintegers_ of distinct copies of the value (one per element of the list), which
+//then does the operation element by element (an integers_ would bring the value back to 64 bits)
+static Element* longinteger_as_vector(LongInteger* v, Element* e) {
+    LongIntegers* n = new LongIntegers;
+    for (long i = 0; i < e->size(); i++)
+        n->append(new LongInteger(v->content));
+    v->release();
+    return n;
+}
+
+Element* LongInteger::plus(LispE* lisp, Element* e) {
+    if (e->isList())
+        return longinteger_as_vector(this, e)->plus(lisp, e);
+    Bignum b;
+    if (!longinteger_operand(lisp, e, b)) {
+        double v = content.toDouble() + e->asNumber();
+        release();
+        return lisp->provideNumber(v);
+    }
+    LongInteger* r = longinteger_receiver(this);
+    r->content.add(b);
+    return r;
+}
+
+Element* LongInteger::minus(LispE* lisp, Element* e) {
+    if (e->isList())
+        return longinteger_as_vector(this, e)->minus(lisp, e);
+    Bignum b;
+    if (!longinteger_operand(lisp, e, b)) {
+        double v = content.toDouble() - e->asNumber();
+        release();
+        return lisp->provideNumber(v);
+    }
+    LongInteger* r = longinteger_receiver(this);
+    r->content.subtract(b);
+    return r;
+}
+
+Element* LongInteger::multiply(LispE* lisp, Element* e) {
+    if (e->isList())
+        return longinteger_as_vector(this, e)->multiply(lisp, e);
+    Bignum b;
+    if (!longinteger_operand(lisp, e, b)) {
+        double v = content.toDouble() * e->asNumber();
+        release();
+        return lisp->provideNumber(v);
+    }
+    LongInteger* r = longinteger_receiver(this);
+    r->content.multiply(b);
+    return r;
+}
+
+//The integer division, toward zero
+Element* LongInteger::divide(LispE* lisp, Element* e) {
+    if (e->isList())
+        return longinteger_as_vector(this, e)->divide(lisp, e);
+    Bignum b;
+    if (!longinteger_operand(lisp, e, b)) {
+        double d = e->asNumber();
+        if (!d)
+            throw new Errorstack(lisp, "Error: division by zero");
+        d = content.toDouble() / d;
+        release();
+        return lisp->provideNumber(d);
+    }
+    Bignum q, r;
+    if (!content.divmod(b, q, r))
+        throw new Errorstack(lisp, "Error: division by zero");
+    LongInteger* res = longinteger_receiver(this);
+    res->content = q;
+    return res;
+}
+
+//The remainder of the integer division: it has the sign of the dividend, as for integer_
+Element* LongInteger::mod(LispE* lisp, Element* e) {
+    if (e->isList())
+        return longinteger_as_vector(this, e)->mod(lisp, e);
+    Bignum b;
+    if (!longinteger_operand(lisp, e, b)) {
+        double d = e->asNumber();
+        if (!d)
+            throw new Errorstack(lisp, "Error: division by zero");
+        d = fmod(content.toDouble(), d);
+        release();
+        return lisp->provideNumber(d);
+    }
+    Bignum q, r;
+    if (!content.divmod(b, q, r))
+        throw new Errorstack(lisp, "Error: division by zero");
+    LongInteger* res = longinteger_receiver(this);
+    res->content = r;
+    return res;
+}
+
+//An exponent that is a positive or null integer gives an exact longinteger_; otherwise a number_
+Element* LongInteger::power(LispE* lisp, Element* e) {
+    if (e->isList())
+        return longinteger_as_vector(this, e)->power(lisp, e);
+    Bignum b;
+    if (!longinteger_operand(lisp, e, b) || b.negative) {
+        double v = pow(content.toDouble(), e->asNumber());
+        release();
+        return lisp->provideNumber(v);
+    }
+    if (!b.fits())
+        throw new Errorstack(lisp, "Error: exponent too large for a longinteger_");
+    LongInteger* r = longinteger_receiver(this);
+    r->content.power((uint64_t)b.toLong());
+    return r;
+}
+
 Element* Integer::plus_direct(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        //with a longinteger_, the operation is done on longinteger_
+        Element* n = new LongInteger((li_long)content);
+        release();
+        return n->plus(lisp, e);
+    }
     switch (e->type) {
         case t_float: {
             float v = content;
@@ -1020,6 +1528,12 @@ Element* Integer::plus_direct(LispE* lisp, Element* e) {
 }
 
 Element* Integer::minus_direct(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        //with a longinteger_, the operation is done on longinteger_
+        Element* n = new LongInteger((li_long)content);
+        release();
+        return n->minus(lisp, e);
+    }
     switch (e->type) {
         case t_float: {
             float v = content;
@@ -1051,6 +1565,12 @@ Element* Integer::minus_direct(LispE* lisp, Element* e) {
 }
 
 Element* Integer::multiply_direct(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        //with a longinteger_, the operation is done on longinteger_
+        Element* n = new LongInteger((li_long)content);
+        release();
+        return n->multiply(lisp, e);
+    }
     switch (e->type) {
         case t_float: {
             float v = content;
@@ -1082,6 +1602,12 @@ Element* Integer::multiply_direct(LispE* lisp, Element* e) {
 }
 
 Element* Integer::divide_direct(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        //with a longinteger_, the operation is done on longinteger_
+        Element* n = new LongInteger((li_long)content);
+        release();
+        return n->divide(lisp, e);
+    }
     if (e->isEmpty())
         throw new Errorstack(lisp, "Error: division by zero");
     
@@ -1122,6 +1648,12 @@ Element* Integer::divide_direct(LispE* lisp, Element* e) {
 }
 
 Element* Integer::plus(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        //with a longinteger_, the operation is done on longinteger_
+        Element* n = new LongInteger((li_long)content);
+        release();
+        return n->plus(lisp, e);
+    }
     if (e->isList()) {
         Element* n = e->copyatom(lisp, 1);
         n = n->plus(lisp, this);
@@ -1143,6 +1675,12 @@ Element* Integer::plus(LispE* lisp, Element* e) {
 }
 
 Element* Integer::minus(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        //with a longinteger_, the operation is done on longinteger_
+        Element* n = new LongInteger((li_long)content);
+        release();
+        return n->minus(lisp, e);
+    }
     if (e->isList()) {
         Element* n = e->newInstance(this);
         release();
@@ -1162,6 +1700,12 @@ Element* Integer::minus(LispE* lisp, Element* e) {
 }
 
 Element* Integer::multiply(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        //with a longinteger_, the operation is done on longinteger_
+        Element* n = new LongInteger((li_long)content);
+        release();
+        return n->multiply(lisp, e);
+    }
     if (e->isList()) {
         Element* n = e->copyatom(lisp, 1);
         n = n->multiply(lisp, this);
@@ -1182,6 +1726,12 @@ Element* Integer::multiply(LispE* lisp, Element* e) {
 }
 
 Element* Integer::divide(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        //with a longinteger_, the operation is done on longinteger_
+        Element* n = new LongInteger((li_long)content);
+        release();
+        return n->divide(lisp, e);
+    }
     if (e->isList()) {
         Element* n = e->newInstance(this);
         release();
@@ -1196,6 +1746,12 @@ Element* Integer::divide(LispE* lisp, Element* e) {
 
 
 Element* Integer::mod(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        //with a longinteger_, the operation is done on longinteger_
+        Element* n = new LongInteger((li_long)content);
+        release();
+        return n->mod(lisp, e);
+    }
     if (e->isList()) {
         Element* n = e->newInstance(this);
         release();
@@ -1221,6 +1777,12 @@ Element* Integer::mod(LispE* lisp, Element* e) {
 }
 
 Element* Integer::power(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        //with a longinteger_, the operation is done on longinteger_
+        Element* n = new LongInteger((li_long)content);
+        release();
+        return n->power(lisp, e);
+    }
     if (e->isList()) {
         Numbers* n = new Numbers(e->size(), content);
         return n->power(lisp, e);
@@ -1324,6 +1886,12 @@ Element* Integer::rightshift(LispE* lisp, Element* e)  {
 }
 
 Element* Short::plus_direct(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        //with a longinteger_, the operation is done on longinteger_
+        Element* n = new LongInteger((li_long)content);
+        release();
+        return n->plus(lisp, e);
+    }
     switch (e->type) {
         case t_float: {
             float v = content;
@@ -1355,6 +1923,12 @@ Element* Short::plus_direct(LispE* lisp, Element* e) {
 }
 
 Element* Short::minus_direct(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        //with a longinteger_, the operation is done on longinteger_
+        Element* n = new LongInteger((li_long)content);
+        release();
+        return n->minus(lisp, e);
+    }
     switch (e->type) {
         case t_float: {
             float v = content;
@@ -1386,6 +1960,12 @@ Element* Short::minus_direct(LispE* lisp, Element* e) {
 }
 
 Element* Short::multiply_direct(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        //with a longinteger_, the operation is done on longinteger_
+        Element* n = new LongInteger((li_long)content);
+        release();
+        return n->multiply(lisp, e);
+    }
     switch (e->type) {
         case t_float: {
             float v = content;
@@ -1417,6 +1997,12 @@ Element* Short::multiply_direct(LispE* lisp, Element* e) {
 }
 
 Element* Short::divide_direct(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        //with a longinteger_, the operation is done on longinteger_
+        Element* n = new LongInteger((li_long)content);
+        release();
+        return n->divide(lisp, e);
+    }
     if (e->isEmpty())
         throw new Errorstack(lisp, "Error: division by zero");
     
@@ -1457,6 +2043,12 @@ Element* Short::divide_direct(LispE* lisp, Element* e) {
 }
 
 Element* Short::plus(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        //with a longinteger_, the operation is done on longinteger_
+        Element* n = new LongInteger((li_long)content);
+        release();
+        return n->plus(lisp, e);
+    }
     if (e->isList()) {
         Element* n = e->copyatom(lisp, 1);
         n = n->plus(lisp, this);
@@ -1478,6 +2070,12 @@ Element* Short::plus(LispE* lisp, Element* e) {
 }
 
 Element* Short::minus(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        //with a longinteger_, the operation is done on longinteger_
+        Element* n = new LongInteger((li_long)content);
+        release();
+        return n->minus(lisp, e);
+    }
     if (e->isList()) {
         Element* n = e->newInstance(this);
         release();
@@ -1497,6 +2095,12 @@ Element* Short::minus(LispE* lisp, Element* e) {
 }
 
 Element* Short::multiply(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        //with a longinteger_, the operation is done on longinteger_
+        Element* n = new LongInteger((li_long)content);
+        release();
+        return n->multiply(lisp, e);
+    }
     if (e->isList()) {
         Element* n = e->copyatom(lisp, 1);
         n = n->multiply(lisp, this);
@@ -1518,6 +2122,12 @@ Element* Short::multiply(LispE* lisp, Element* e) {
 
 
 Element* Short::divide(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        //with a longinteger_, the operation is done on longinteger_
+        Element* n = new LongInteger((li_long)content);
+        release();
+        return n->divide(lisp, e);
+    }
     if (e->isList()) {
         Element* n = e->newInstance(this);
         release();
@@ -1533,6 +2143,12 @@ Element* Short::divide(LispE* lisp, Element* e) {
 
 
 Element* Short::mod(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        //with a longinteger_, the operation is done on longinteger_
+        Element* n = new LongInteger((li_long)content);
+        release();
+        return n->mod(lisp, e);
+    }
     if (e->isList()) {
         Element* n = e->newInstance(this);
         release();
@@ -1550,6 +2166,12 @@ Element* Short::mod(LispE* lisp, Element* e) {
 }
 
 Element* Short::power(LispE* lisp, Element* e) {
+    if (e->type == t_longinteger) {
+        //with a longinteger_, the operation is done on longinteger_
+        Element* n = new LongInteger((li_long)content);
+        release();
+        return n->power(lisp, e);
+    }
     if (e->isList()) {
         Numbers* n = new Numbers(e->size(), content);
         return n->power(lisp, e);
@@ -3301,6 +3923,14 @@ Element* Integers::bit_xor(LispE* lisp, Element* e) {
 }
 
 Element* Integers::plus(LispE* lisp, Element* e) {
+    if (e != NULL && (e->type == t_longinteger || e->type == t_longintegers)) {
+        //with a longinteger_, the vector becomes a longintegers_
+        LongIntegers* n = new LongIntegers;
+        for (long i = 0; i < liste.size(); i++)
+            n->append(new LongInteger((li_long)liste[i]));
+        release();
+        return n->plus(lisp, e);
+    }
     //Two cases either e is a number or it is a list...
     if (e == NULL)
         return lisp->provideInteger(liste.sum());
@@ -3335,6 +3965,14 @@ Element* Integers::plus(LispE* lisp, Element* e) {
 }
 
 Element* Integers::minus(LispE* lisp, Element* e) {
+    if (e != NULL && (e->type == t_longinteger || e->type == t_longintegers)) {
+        //with a longinteger_, the vector becomes a longintegers_
+        LongIntegers* n = new LongIntegers;
+        for (long i = 0; i < liste.size(); i++)
+            n->append(new LongInteger((li_long)liste[i]));
+        release();
+        return n->minus(lisp, e);
+    }
     if (e == NULL) {
         li_long d = liste[0];
         for (long i = 1; i < size(); i++) {
@@ -3373,6 +4011,14 @@ Element* Integers::minus(LispE* lisp, Element* e) {
 }
 
 Element* Integers::multiply(LispE* lisp, Element* e) {
+    if (e != NULL && (e->type == t_longinteger || e->type == t_longintegers)) {
+        //with a longinteger_, the vector becomes a longintegers_
+        LongIntegers* n = new LongIntegers;
+        for (long i = 0; i < liste.size(); i++)
+            n->append(new LongInteger((li_long)liste[i]));
+        release();
+        return n->multiply(lisp, e);
+    }
     if (e == NULL) {
         return lisp->provideInteger(liste.product());
     }
@@ -3407,6 +4053,14 @@ Element* Integers::multiply(LispE* lisp, Element* e) {
 }
 
 Element* Integers::divide(LispE* lisp, Element* e) {
+    if (e != NULL && (e->type == t_longinteger || e->type == t_longintegers)) {
+        //with a longinteger_, the vector becomes a longintegers_
+        LongIntegers* n = new LongIntegers;
+        for (long i = 0; i < liste.size(); i++)
+            n->append(new LongInteger((li_long)liste[i]));
+        release();
+        return n->divide(lisp, e);
+    }
     //Two cases either e is a number or it is a list...
     if (e == NULL) {
         li_long d = liste[0];
@@ -3446,6 +4100,14 @@ Element* Integers::divide(LispE* lisp, Element* e) {
 }
 
 Element* Integers::mod(LispE* lisp, Element* e) {
+    if (e != NULL && (e->type == t_longinteger || e->type == t_longintegers)) {
+        //with a longinteger_, the vector becomes a longintegers_
+        LongIntegers* n = new LongIntegers;
+        for (long i = 0; i < liste.size(); i++)
+            n->append(new LongInteger((li_long)liste[i]));
+        release();
+        return n->mod(lisp, e);
+    }
     if (e == NULL) {
         li_long d = liste[0];
         for (long i = 1; i < size(); i++) {
@@ -3483,6 +4145,14 @@ Element* Integers::mod(LispE* lisp, Element* e) {
 }
 
 Element* Integers::power(LispE* lisp, Element* e) {
+    if (e != NULL && (e->type == t_longinteger || e->type == t_longintegers)) {
+        //with a longinteger_, the vector becomes a longintegers_
+        LongIntegers* n = new LongIntegers;
+        for (long i = 0; i < liste.size(); i++)
+            n->append(new LongInteger((li_long)liste[i]));
+        release();
+        return n->power(lisp, e);
+    }
     if (e == NULL) {
         double d = liste[0];
         for (long i = 1; i < size(); i++) {
@@ -3746,6 +4416,14 @@ Element* Shorts::bit_xor(LispE* lisp, Element* e) {
 }
 
 Element* Shorts::plus(LispE* lisp, Element* e) {
+    if (e != NULL && (e->type == t_longinteger || e->type == t_longintegers)) {
+        //with a longinteger_, the vector becomes a longintegers_
+        LongIntegers* n = new LongIntegers;
+        for (long i = 0; i < liste.size(); i++)
+            n->append(new LongInteger((li_long)liste[i]));
+        release();
+        return n->plus(lisp, e);
+    }
     //Two cases either e is a number or it is a list...
     if (e == NULL) {
         return lisp->provideShort(liste.sum());
@@ -3781,6 +4459,14 @@ Element* Shorts::plus(LispE* lisp, Element* e) {
 }
 
 Element* Shorts::minus(LispE* lisp, Element* e) {
+    if (e != NULL && (e->type == t_longinteger || e->type == t_longintegers)) {
+        //with a longinteger_, the vector becomes a longintegers_
+        LongIntegers* n = new LongIntegers;
+        for (long i = 0; i < liste.size(); i++)
+            n->append(new LongInteger((li_long)liste[i]));
+        release();
+        return n->minus(lisp, e);
+    }
     if (e == NULL) {
         int16_t d = liste[0];
         for (long i = 1; i < size(); i++) {
@@ -3819,6 +4505,14 @@ Element* Shorts::minus(LispE* lisp, Element* e) {
 }
 
 Element* Shorts::multiply(LispE* lisp, Element* e) {
+    if (e != NULL && (e->type == t_longinteger || e->type == t_longintegers)) {
+        //with a longinteger_, the vector becomes a longintegers_
+        LongIntegers* n = new LongIntegers;
+        for (long i = 0; i < liste.size(); i++)
+            n->append(new LongInteger((li_long)liste[i]));
+        release();
+        return n->multiply(lisp, e);
+    }
     if (e == NULL) {
         return lisp->provideShort(liste.product());
     }
@@ -3853,6 +4547,14 @@ Element* Shorts::multiply(LispE* lisp, Element* e) {
 }
 
 Element* Shorts::divide(LispE* lisp, Element* e) {
+    if (e != NULL && (e->type == t_longinteger || e->type == t_longintegers)) {
+        //with a longinteger_, the vector becomes a longintegers_
+        LongIntegers* n = new LongIntegers;
+        for (long i = 0; i < liste.size(); i++)
+            n->append(new LongInteger((li_long)liste[i]));
+        release();
+        return n->divide(lisp, e);
+    }
     //Two cases either e is a number or it is a list...
     if (e == NULL) {
         int16_t d = liste[0];
@@ -3891,6 +4593,14 @@ Element* Shorts::divide(LispE* lisp, Element* e) {
 }
 
 Element* Shorts::mod(LispE* lisp, Element* e) {
+    if (e != NULL && (e->type == t_longinteger || e->type == t_longintegers)) {
+        //with a longinteger_, the vector becomes a longintegers_
+        LongIntegers* n = new LongIntegers;
+        for (long i = 0; i < liste.size(); i++)
+            n->append(new LongInteger((li_long)liste[i]));
+        release();
+        return n->mod(lisp, e);
+    }
     if (e == NULL) {
         int16_t d = liste[0];
         for (long i = 1; i < size(); i++) {
@@ -3928,6 +4638,14 @@ Element* Shorts::mod(LispE* lisp, Element* e) {
 }
 
 Element* Shorts::power(LispE* lisp, Element* e) {
+    if (e != NULL && (e->type == t_longinteger || e->type == t_longintegers)) {
+        //with a longinteger_, the vector becomes a longintegers_
+        LongIntegers* n = new LongIntegers;
+        for (long i = 0; i < liste.size(); i++)
+            n->append(new LongInteger((li_long)liste[i]));
+        release();
+        return n->power(lisp, e);
+    }
     if (e == NULL) {
         double d = liste[0];
         for (long i = 1; i < size(); i++) {
@@ -5529,6 +6247,7 @@ Element* List::evall_divide(LispE* lisp) {
                     }
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     listsize = lst->size();
@@ -5764,6 +6483,7 @@ Element* List_divide2::eval(LispE* lisp) {
                 lst->release();
                 break;
             }
+            case t_longintegers:
             case t_list: {
                 first_element = zero_value;
                 long listsize = lst->size();
@@ -5859,6 +6579,7 @@ Element* List::evall_minus(LispE* lisp) {
                     }
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     listsize = lst->size();
@@ -5962,6 +6683,7 @@ Element* List_minus2::eval(LispE* lisp) {
                 lst->release();
                 break;
             }
+            case t_longintegers:
             case t_list: {
                 first_element = zero_value;
                 long listsize = lst->size();
@@ -6065,6 +6787,7 @@ Element* List::evall_multiply(LispE* lisp) {
                     }
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     listsize = lst->size();
@@ -6179,6 +6902,7 @@ Element* List_multiply2::eval(LispE* lisp) {
                 lst->release();
                 break;
             }
+            case t_longintegers:
             case t_list: {
                 first_element = zero_value;
                 long listsize = lst->size();
@@ -6285,6 +7009,7 @@ Element* List::evall_plus(LispE* lisp) {
                     }
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     listsize = lst->size();
@@ -6450,6 +7175,7 @@ Element* List_plus2::eval(LispE* lisp) {
                 lst->release();
                 break;
             }
+            case t_longintegers:
             case t_list: {
                 first_element = zero_value;
                 long listsize = lst->size();
@@ -6544,6 +7270,7 @@ Element* List::evall_power(LispE* lisp) {
                     }
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     listsize = lst->size();
@@ -6634,6 +7361,7 @@ Element* List_powern::eval(LispE* lisp) {
                     }
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     listsize = lst->size();
@@ -6784,6 +7512,7 @@ Element* List::evall_bitandequal(LispE* lisp) {
                     lst->release();
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     listsize = lst->size();
@@ -6904,6 +7633,7 @@ Element* List::evall_bitandnotequal(LispE* lisp) {
                     lst->release();
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     listsize = lst->size();
@@ -7024,6 +7754,7 @@ Element* List::evall_bitorequal(LispE* lisp) {
                     lst->release();
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     listsize = lst->size();
@@ -7146,6 +7877,7 @@ Element* List::evall_bitxorequal(LispE* lisp) {
                     lst->release();
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     listsize = lst->size();
@@ -7266,6 +7998,7 @@ Element* List::evall_divideequal(LispE* lisp) {
                     lst->release();
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     listsize = lst->size();
@@ -7488,6 +8221,7 @@ Element* List_divideequal_list::eval(LispE* lisp) {
                     lst->release();
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     listsize = lst->size();
@@ -7840,6 +8574,7 @@ Element* List_divideequal_var::eval(LispE* lisp) {
                     lst->release();
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     long lstsize = lst->size();
@@ -7950,6 +8685,7 @@ Element* List::evall_leftshiftequal(LispE* lisp) {
                     lst->release();
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     listsize = lst->size();
@@ -8070,6 +8806,7 @@ Element* List::evall_minusequal(LispE* lisp) {
                     lst->release();
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     listsize = lst->size();
@@ -8179,6 +8916,7 @@ Element* List_minusequal_list::eval(LispE* lisp) {
                     lst->release();
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     listsize = lst->size();
@@ -8266,6 +9004,7 @@ Element* List_minusequal_var::eval(LispE* lisp) {
                     lst->release();
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     long lstsize = lst->size();
@@ -8376,6 +9115,7 @@ Element* List::evall_modequal(LispE* lisp) {
                     lst->release();
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     listsize = lst->size();
@@ -8497,6 +9237,7 @@ Element* List::evall_multiplyequal(LispE* lisp) {
                     lst->release();
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     listsize = lst->size();
@@ -8606,6 +9347,7 @@ Element* List_multiplyequal_list::eval(LispE* lisp) {
                     lst->release();
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     listsize = lst->size();
@@ -8693,6 +9435,7 @@ Element* List_multiplyequal_var::eval(LispE* lisp) {
                     lst->release();
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     long lstsize = lst->size();
@@ -8810,6 +9553,7 @@ Element* List::evall_plusequal(LispE* lisp) {
                     lst->release();
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     listsize = lst->size();
@@ -8926,6 +9670,7 @@ Element* List_plusequal_list::eval(LispE* lisp) {
                     lst->release();
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     listsize = lst->size();
@@ -9021,6 +9766,7 @@ Element* List_plusequal_var::eval(LispE* lisp) {
                     lst->release();
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     long lstsize = lst->size();
@@ -9131,6 +9877,7 @@ Element* List::evall_rightshiftequal(LispE* lisp) {
                     lst->release();
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     listsize = lst->size();
@@ -9251,6 +9998,7 @@ Element* List::evall_powerequal(LispE* lisp) {
                     lst->release();
                     break;
                 }
+                case t_longintegers:
                 case t_list: {
                     first_element = zero_value;
                     listsize = lst->size();

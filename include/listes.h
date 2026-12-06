@@ -1433,6 +1433,8 @@ public:
     Element* evall_real(LispE* lisp);
     Element* evall_imaginary(LispE* lisp);
     Element* evall_converttointeger(LispE* lisp);
+    Element* evall_longinteger(LispE* lisp);
+    Element* evall_longintegers(LispE* lisp);
     Element* evall_converttoshort(LispE* lisp);
     Element* evall_converttonumber(LispE* lisp);
     Element* evall_converttofloat(LispE* lisp);
@@ -1662,6 +1664,36 @@ public:
     Element* copyatom(LispE* lisp, uint16_t s);
     Element* copying(bool duplicate = true);
     
+};
+
+//-------------------------------------------------------
+// longintegers_: a vector of longinteger_ (see LongInteger in elements.h)
+// It is a List whose elements are always LongInteger: the arithmetic is done element by element by
+// LongInteger itself (List::plus, List::minus...)
+//-------------------------------------------------------
+class LongIntegers : public List {
+public:
+    
+    LongIntegers() : List() {
+        type = t_longintegers;
+    }
+    
+    //every number becomes a longinteger_
+    void append(Element* e);
+    
+    Element* newInstance() {
+        return new LongIntegers;
+    }
+    
+    Element* newInstance(Element* v);
+    Element* fullcopy();
+    Element* copyatom(LispE* lisp, uint16_t s);
+    Element* copying(bool duplicate = true);
+    Element* duplicate_constant(LispE* lisp);
+    
+    //exact sum and product (sum, product)
+    Element* sum(LispE* lisp);
+    Element* product(LispE* lisp);
 };
 
 //-------------------------------------------------------

@@ -59,9 +59,9 @@ typedef enum {
     
     //Default types
     t_emptystring, t_operator, t_atom,
-    t_short, t_integer, t_float, t_number, t_complex,
+    t_short, t_integer, t_longinteger, t_float, t_number, t_complex,
     t_string, t_plus_string, t_minus_string, t_minus_plus_string, t_stringbyte, t_longstring, 
-    t_set, t_setn, t_seti, t_sets, t_floats, t_shorts, t_integers, t_numbers, t_strings, t_stringbytes,
+    t_set, t_setn, t_seti, t_sets, t_floats, t_shorts, t_integers, t_longintegers, t_numbers, t_strings, t_stringbytes,
     t_list, t_llist,
     t_matrix_string, t_matrix_stringbyte, t_matrix_short, t_matrix_number, t_matrix_float, t_matrix_integer,
     t_tensor_string, t_tensor_stringbyte, t_tensor_short, t_tensor_number, t_tensor_float, t_tensor_integer,
@@ -77,7 +77,7 @@ typedef enum {
     l_next, l_compose, l_enumerate, l_record_in_stack, l_force, l_stop, l_memory,
     
     //Default Lisp instructions
-    l_number, l_float, l_format, l_string, l_stringbyte, l_short, l_integer, l_atom, l_complex, l_real, l_imaginary, l_bytes, l_aslongstring,
+    l_number, l_float, l_format, l_string, l_stringbyte, l_short, l_integer, l_longinteger, l_atom, l_complex, l_real, l_imaginary, l_bytes, l_aslongstring,
         
     l_withclass, l_lambda, l_class, l_this, l_from, l_defun, l_dethread, l_deflib, l_deflibpat, l_defpred, l_defprederr,  l_defprol, l_defpat, l_defmacro, l_defspace, l_space, l_lib, l_self,l_label, l_toclean,
 
@@ -134,7 +134,7 @@ typedef enum {
     l_to_list, l_to_llist, l_to_tensor, l_list, l_llist, l_heap, l_cons, l_consb, l_conspoint, l_flatten, l_nconc, l_nconcn,
     l_pushtrue, l_push, l_pushfirst, l_pushlast, l_insert, l_extend,
     l_unique, l_clone, l_rotate,
-    l_numbers, l_floats, l_shorts, l_integers, l_strings, l_stringbytes,
+    l_numbers, l_floats, l_shorts, l_integers, l_longintegers, l_strings, l_stringbytes,
     l_set, l_setn, l_seti, l_sets,
     l_dictionary, l_dictionaryi, l_dictionaryn,
     l_tree, l_treei, l_treen,
@@ -2570,7 +2570,7 @@ public:
     }
     
     bool isequal(LispE* lisp, Element* value) {
-        return (value == this || (value->isFloating()?asNumber() == value->asNumber():content == value->asInteger()));
+        return (value == this || (value->type == t_longinteger?value->egal(this):(value->isFloating()?asNumber() == value->asNumber():content == value->asInteger())));
     }
     
     Element* reverse(LispE*, bool duplique = true);
@@ -2743,6 +2743,207 @@ public:
     Element* copyatom(LispE* lisp, uint16_t s);
     Element* copying(bool duplicate = true);
     Element* duplicate_constant(LispE* lisp);
+};
+
+//------------------------------------------------------------------------------------------
+// Bignum: the value of a longinteger_ (very long integers)
+// Sign and magnitude, in base 10^9 (the display is direct), the least significant "digit" first
+// Zero has no digit and is never negative
+//------------------------------------------------------------------------------------------
+class Bignum {
+public:
+    std::vector<uint32_t> digits;
+    bool negative;
+
+    Bignum() : negative(false) {}
+    Bignum(li_long v) : negative(false) {
+        set(v);
+    }
+
+    void set(li_long v);
+    bool set(double d);
+    //false if the string is not an integer: spaces, an optional sign, digits, spaces
+    bool set(std::string s);
+
+    bool isZero() const {
+        return digits.empty();
+    }
+    
+    //true if the value fits into a li_long
+    bool fits() const;
+    li_long toLong() const;
+    double toDouble() const;
+    std::string toString() const;
+
+    //-1, 0 or 1
+    int compare(const Bignum& b) const;
+    bool isOdd() const {
+        return (!digits.empty() && (digits[0] & 1));
+    }
+    
+    void negate() {
+        if (!digits.empty())
+            negative = !negative;
+    }
+
+    void add(const Bignum& b);
+    void subtract(const Bignum& b);
+    void multiply(const Bignum& b);
+    //Division toward zero, as in C and for integer_: the remainder has the sign of the dividend
+    //Returns false if b is zero
+    bool divmod(const Bignum& b, Bignum& quotient, Bignum& remainder) const;
+    void power(uint64_t exponent);
+};
+
+//------------------------------------------------------------------------------------------
+// longinteger_: an integer of any size, created with (longinteger v) (v: a number or a string of digits)
+// As soon as one operand is a longinteger_, integer_ and short_ operations are done on longinteger_
+// (see maths.cxx: the promotion at the beginning of the methods of Integer and Short)
+// With a longinteger_, / is the integer division (toward zero) and % its remainder (the sign of the dividend)
+//------------------------------------------------------------------------------------------
+class LongInteger : public Element {
+public:
+    
+    Bignum content;
+    
+    LongInteger() : Element(t_longinteger) {}
+    LongInteger(li_long v) : content(v), Element(t_longinteger) {}
+    LongInteger(const Bignum& v) : content(v), Element(t_longinteger) {}
+    
+    bool equalvalue(li_long n) {
+        return (content.fits() && content.toLong() == n);
+    }
+    
+    bool equalvalue(double v) {
+        return (content.toDouble() == v);
+    }
+    
+    bool isEmpty() {
+        return content.isZero();
+    }
+    
+    bool isScalar() {
+        return true;
+    }
+    
+    bool isInteger() {
+        return true;
+    }
+    
+    bool isNumber() {
+        return true;
+    }
+    
+    bool Boolean() {
+        return !content.isZero();
+    }
+    
+    Element* duplicate_constant(LispE* lisp) {
+        return !status?this:new LongInteger(content);
+    }
+    
+    Element* invert_sign(LispE* lisp);
+    Element* negate(LispE* lisp);
+    
+    //-1, 0, 1 for e: an integer_, a short_, a longinteger_ or a floating value; 2 if e is not a number
+    int compare_with(Element* e);
+    bool egal(Element* e);
+    Element* equal(LispE* lisp, Element* e);
+    Element* less(LispE* lisp, Element* e);
+    Element* compare(LispE* lisp, Element* e);
+    Element* lessorequal(LispE* lisp, Element* e);
+    Element* more(LispE* lisp, Element* e);
+    Element* moreorequal(LispE* lisp, Element* e);
+    
+    char check_match(LispE* lisp, Element* value) {
+        return check_ok*egal(value);
+    }
+    
+    bool unify(LispE* lisp, Element* value, bool record) {
+        return (value == this || egal(value));
+    }
+    
+    bool isequal(LispE* lisp, Element* value) {
+        return (value == this || egal(value));
+    }
+    
+    u_ustring asUString(LispE* lisp) {
+        std::string s = content.toString();
+        return u_ustring(s.begin(), s.end());
+    }
+    
+    wstring asString(LispE* lisp) {
+        std::string s = content.toString();
+        return wstring(s.begin(), s.end());
+    }
+    
+    string toString(LispE* lisp) {
+        return content.toString();
+    }
+    
+    double asNumber() {
+        return content.toDouble();
+    }
+    
+    float asFloat() {
+        return (float)content.toDouble();
+    }
+    
+    //Beyond 64 bits, the value is saturated (checkInteger raises an error instead)
+    li_long asInteger() {
+        if (content.fits())
+            return content.toLong();
+        return content.negative?(li_long)(-9223372036854775807LL - 1):(li_long)9223372036854775807LL;
+    }
+    
+    int16_t asShort() {
+        return (int16_t)asInteger();
+    }
+    
+    int asInt() {
+        return (int)asInteger();
+    }
+    
+    double checkNumber(LispE* lisp) {
+        return content.toDouble();
+    }
+    
+    li_long checkInteger(LispE* lisp);
+    int16_t checkShort(LispE* lisp);
+    
+    Element* fullcopy() {
+        return new LongInteger(content);
+    }
+    
+    Element* copyatom(LispE* lisp, uint16_t s) {
+        return (status < s)?this:new LongInteger(content);
+    }
+    
+    Element* copying(bool duplicate = true) {
+        if (!status)
+            return this;
+        return new LongInteger(content);
+    }
+    
+    Element* plus(LispE* l, Element* e);
+    Element* minus(LispE* l, Element* e);
+    Element* multiply(LispE* l, Element* e);
+    Element* divide(LispE* l, Element* e);
+    Element* mod(LispE* l, Element* e);
+    Element* power(LispE* l, Element* e);
+    
+    Element* plus_direct(LispE* lisp, Element* e) {
+        return plus(lisp, e);
+    }
+    Element* minus_direct(LispE* lisp, Element* e) {
+        return minus(lisp, e);
+    }
+    Element* multiply_direct(LispE* lisp, Element* e) {
+        return multiply(lisp, e);
+    }
+    Element* divide_direct(LispE* lisp, Element* e) {
+        return divide(lisp, e);
+    }
 };
 
 //True if the string is only an integer: spaces, an optional sign, digits, spaces.

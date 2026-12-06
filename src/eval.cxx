@@ -1221,7 +1221,8 @@ Element* List::evall_imaginary(LispE* lisp) {
 
 Element* List::evall_converttointeger(LispE* lisp) {
     Element* value = liste[1]->eval(lisp);
-    Element* element = lisp->provideInteger(value->asInteger());
+    //a longinteger_ beyond 64 bits is an error (checkInteger), not a saturated value
+    Element* element = lisp->provideInteger(value->type == t_longinteger?value->checkInteger(lisp):value->asInteger());
     value->release();
     return element;
 }
