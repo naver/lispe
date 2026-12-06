@@ -6310,6 +6310,32 @@ Element* List_dividen::eval(LispE* lisp) {
     return first_element;
 }
 
+//_//, _/ and _% (used by the transpilation of // and %) when a longinteger_ comes in: the computation goes on with a Bignum
+//kind: 0, the division toward zero (_//); 1, the floor division (_/); 2, the modulo with the sign of the divisor (_%)
+static void longinteger_integer_division(LispE* lisp, Bignum& value, Element* e, int kind) {
+    Bignum d;
+    if (e->type == t_longinteger)
+        d = ((LongInteger*)e)->content;
+    else
+        d.set(e->asInteger());
+    if (d.isZero())
+        throw new Errorstack(lisp, (kind == 2)?"Error: modulo by zero":"Error: division by zero");
+    Bignum q, r;
+    value.divmod(d, q, r);
+    //the remainder and the divisor have different signs: the truncation rounded the wrong way
+    bool wrong_way = (!r.isZero() && r.negative != d.negative);
+    if (kind == 2) {
+        if (wrong_way)
+            r.add(d);
+        value = r;
+    }
+    else {
+        if (kind == 1 && wrong_way)
+            q.subtract(Bignum((li_long)1));
+        value = q;
+    }
+}
+
 Element* List_divideintegers::eval(LispE* lisp) {
     Element* first_element = liste[1]->eval(lisp);
     first_element = first_element->copyatom(lisp, 1);
@@ -6318,14 +6344,27 @@ Element* List_divideintegers::eval(LispE* lisp) {
     Element* second_element = null_;
     li_long nom = first_element->asInteger();
     li_long quotient;
+    //with a longinteger_, the computation is done on a Bignum
+    bool longmode = (first_element->type == t_longinteger);
+    Bignum bnom;
+    if (longmode)
+        bnom = ((LongInteger*)first_element)->content;
     try {
         lisp->checkState(this);
         for (long i = 2; i < listsize; i++) {
             second_element = liste[i]->eval(lisp);
-            quotient = second_element->asInteger();
-            if (!quotient)
-                throw new Errorstack(lisp, "Error: division by zero");
-            nom /= quotient;
+            if (!longmode && second_element->type == t_longinteger) {
+                longmode = true;
+                bnom.set(nom);
+            }
+            if (longmode)
+                longinteger_integer_division(lisp, bnom, second_element, 0);
+            else {
+                quotient = second_element->asInteger();
+                if (!quotient)
+                    throw new Errorstack(lisp, "Error: division by zero");
+                nom /= quotient;
+            }
             _releasing(second_element);
         }
     }
@@ -6336,6 +6375,8 @@ Element* List_divideintegers::eval(LispE* lisp) {
     }
     
     lisp->resetStack();
+    if (longmode)
+        return new LongInteger(bnom);
     return lisp->provideInteger(nom);
 }
 
@@ -6369,6 +6410,11 @@ Element* List_pymodintegers::eval(LispE* lisp) {
     li_long nom = real ? 0 : element->asInteger();
     double dnom = real ? element->asNumber() : 0;
     li_long quotient;
+    //with a longinteger_, the computation is done on a Bignum (until a real comes in)
+    bool longmode = (element->type == t_longinteger);
+    Bignum bnom;
+    if (longmode)
+        bnom = ((LongInteger*)element)->content;
     _releasing(element);
     try {
         lisp->checkState(this);
@@ -6376,9 +6422,16 @@ Element* List_pymodintegers::eval(LispE* lisp) {
             element = liste[i]->eval(lisp);
             if (!real && element->isFloating()) {
                 real = true;
-                dnom = (double)nom;
+                dnom = longmode?bnom.toDouble():(double)nom;
+                longmode = false;
             }
-            if (real) {
+            if (!real && !longmode && element->type == t_longinteger) {
+                longmode = true;
+                bnom.set(nom);
+            }
+            if (longmode)
+                longinteger_integer_division(lisp, bnom, element, 2);
+            else if (real) {
                 double d = element->asNumber();
                 if (!d)
                     throw new Errorstack(lisp, "Error: modulo by zero");
@@ -6401,6 +6454,8 @@ Element* List_pymodintegers::eval(LispE* lisp) {
     lisp->resetStack();
     if (real)
         return lisp->provideNumber(dnom);
+    if (longmode)
+        return new LongInteger(bnom);
     return lisp->provideInteger(nom);
 }
 
@@ -6420,17 +6475,30 @@ Element* List_floordivideintegers::eval(LispE* lisp) {
     int16_t listsize = liste.size();
     li_long nom = element->asInteger();
     li_long quotient;
+    //with a longinteger_, the computation is done on a Bignum
+    bool longmode = (element->type == t_longinteger);
+    Bignum bnom;
+    if (longmode)
+        bnom = ((LongInteger*)element)->content;
     _releasing(element);
     try {
         lisp->checkState(this);
         for (long i = 2; i < listsize; i++) {
             element = liste[i]->eval(lisp);
-            quotient = element->asInteger();
-            if (!quotient)
-                throw new Errorstack(lisp, "Error: division by zero");
-            if (quotient == -1 && nom == LONG_MIN)
-                throw new Errorstack(lisp, "Error: integer overflow");
-            nom = floordivide(nom, quotient);
+            if (!longmode && element->type == t_longinteger) {
+                longmode = true;
+                bnom.set(nom);
+            }
+            if (longmode)
+                longinteger_integer_division(lisp, bnom, element, 1);
+            else {
+                quotient = element->asInteger();
+                if (!quotient)
+                    throw new Errorstack(lisp, "Error: division by zero");
+                if (quotient == -1 && nom == LONG_MIN)
+                    throw new Errorstack(lisp, "Error: integer overflow");
+                nom = floordivide(nom, quotient);
+            }
             _releasing(element);
         }
     }
@@ -6440,6 +6508,8 @@ Element* List_floordivideintegers::eval(LispE* lisp) {
     }
 
     lisp->resetStack();
+    if (longmode)
+        return new LongInteger(bnom);
     return lisp->provideInteger(nom);
 }
 
@@ -8122,17 +8192,30 @@ Element* List::evall_divideintegersequal(LispE* lisp) {
         else {
             li_long value = first_element->asInteger();
             li_long quotient;
+            //with a longinteger_, the computation is done on a Bignum
+            bool longmode = (first_element->type == t_longinteger);
+            Bignum bvalue;
+            if (longmode)
+                bvalue = ((LongInteger*)first_element)->content;
 
             for (i = 2; i < listsize; i++) {
                 second_element = liste[i]->eval(lisp);
-                quotient = second_element->asInteger();
-                if (quotient == 0)
-                    throw new Errorstack(lisp, "Error: division by zero");
-                value /= second_element->asInteger();
+                if (!longmode && second_element->type == t_longinteger) {
+                    longmode = true;
+                    bvalue.set(value);
+                }
+                if (longmode)
+                    longinteger_integer_division(lisp, bvalue, second_element, 0);
+                else {
+                    quotient = second_element->asInteger();
+                    if (quotient == 0)
+                        throw new Errorstack(lisp, "Error: division by zero");
+                    value /= quotient;
+                }
                 _releasing(second_element);
             }
             first_element->release();
-            first_element = lisp->provideInteger(value);
+            first_element = longmode?(Element*)new LongInteger(bvalue):(Element*)lisp->provideInteger(value);
         }
     }
     catch (Error* err) {
@@ -8355,14 +8438,26 @@ Element* List::evall_floormoduloequal(LispE* lisp) {
             li_long value = real ? 0 : first_element->asInteger();
             double dvalue = real ? first_element->asNumber() : 0;
             li_long quotient;
+            //with a longinteger_, the computation is done on a Bignum (until a real comes in)
+            bool longmode = (first_element->type == t_longinteger);
+            Bignum bvalue;
+            if (longmode)
+                bvalue = ((LongInteger*)first_element)->content;
 
             for (i = 2; i < listsize; i++) {
                 second_element = liste[i]->eval(lisp);
                 if (!real && second_element->isFloating()) {
                     real = true;
-                    dvalue = (double)value;
+                    dvalue = longmode?bvalue.toDouble():(double)value;
+                    longmode = false;
                 }
-                if (real) {
+                if (!real && !longmode && second_element->type == t_longinteger) {
+                    longmode = true;
+                    bvalue.set(value);
+                }
+                if (longmode)
+                    longinteger_integer_division(lisp, bvalue, second_element, 2);
+                else if (real) {
                     double d = second_element->asNumber();
                     if (d == 0)
                         throw new Errorstack(lisp, "Error: modulo by zero");
@@ -8377,7 +8472,7 @@ Element* List::evall_floormoduloequal(LispE* lisp) {
                 _releasing(second_element);
             }
             first_element->release();
-            first_element = real ? (Element*)lisp->provideNumber(dvalue) : (Element*)lisp->provideInteger(value);
+            first_element = real ? (Element*)lisp->provideNumber(dvalue) : (longmode ? (Element*)new LongInteger(bvalue) : (Element*)lisp->provideInteger(value));
         }
     }
     catch (Error* err) {
@@ -8491,19 +8586,32 @@ Element* List::evall_floordivideintegersequal(LispE* lisp) {
         else {
             li_long value = first_element->asInteger();
             li_long quotient;
+            //with a longinteger_, the computation is done on a Bignum
+            bool longmode = (first_element->type == t_longinteger);
+            Bignum bvalue;
+            if (longmode)
+                bvalue = ((LongInteger*)first_element)->content;
 
             for (i = 2; i < listsize; i++) {
                 second_element = liste[i]->eval(lisp);
-                quotient = second_element->asInteger();
-                if (quotient == 0)
-                    throw new Errorstack(lisp, "Error: division by zero");
-                if (quotient == -1 && value == LONG_MIN)
-                    throw new Errorstack(lisp, "Error: integer overflow");
-                value = floordivide(value, quotient);
+                if (!longmode && second_element->type == t_longinteger) {
+                    longmode = true;
+                    bvalue.set(value);
+                }
+                if (longmode)
+                    longinteger_integer_division(lisp, bvalue, second_element, 1);
+                else {
+                    quotient = second_element->asInteger();
+                    if (quotient == 0)
+                        throw new Errorstack(lisp, "Error: division by zero");
+                    if (quotient == -1 && value == LONG_MIN)
+                        throw new Errorstack(lisp, "Error: integer overflow");
+                    value = floordivide(value, quotient);
+                }
                 _releasing(second_element);
             }
             first_element->release();
-            first_element = lisp->provideInteger(value);
+            first_element = longmode?(Element*)new LongInteger(bvalue):(Element*)lisp->provideInteger(value);
         }
     }
     catch (Error* err) {
