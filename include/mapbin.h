@@ -219,8 +219,11 @@ template<class S, class Z> class binIter : public std::iterator<std::forward_ite
     }
     
     inline void next() {
+        //We stop before reading indexes[tsize], which lies beyond the end of the array
         while (!filter && i != tsize) {
-            filter = indexes[++i];
+            if (++i == tsize)
+                break;
+            filter = indexes[i];
             base++;
             j = 0;
         }
@@ -337,8 +340,11 @@ public:
     void set(binSet& b);
     
     bool next() {
+        //We stop before reading indexes[tsize], which lies beyond the end of the array
         while (!filter && idx != tsize) {
-            filter = indexes[++idx];
+            if (++idx == tsize)
+                break;
+            filter = indexes[idx];
             base++;
             nb = base << binBits;
         }
