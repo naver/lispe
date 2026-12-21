@@ -33,7 +33,7 @@ void decrement_total() {
     total_objects--;
 }
 
-static std::string version = "1.2026.12.6.10.46";
+static std::string version = "1.2026.12.21.14.7";
 string LispVersion() {
     return version;
 }
@@ -1474,6 +1474,7 @@ void LispE::cleaning() {
 }
 
 LispE::LispE(LispE* lisp, List* function, List* body) {
+    eval_mode = false;
     terminal_stack_variables = false;
     current_instance = NULL;
     macro_mode = false;
@@ -1531,6 +1532,7 @@ LispE::LispE(LispE* lisp, List* function, List* body) {
 }
 
 LispE::LispE(LispE* lisp) {
+    eval_mode = false;
     terminal_stack_variables = false;
     current_instance = NULL;
     macro_mode = false;
@@ -3983,6 +3985,7 @@ Element* LispE::size() {
 Element* List::evall_memory(LispE* lisp) {
     return lisp->size();
 }
+
 
 
 

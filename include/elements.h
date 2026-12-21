@@ -344,13 +344,13 @@ public:
         if (!status)
             delete this;
     }
-
+    
     virtual void decrementstatus(uint16_t nb) {
         status -= nb * not_protected();
         if (!status)
             delete this;
     }
-    
+
     virtual void check_body(LispE* lisp, Element** e) {}
     
     //The status is decremented without destroying the element.

@@ -4646,10 +4646,8 @@ public:
         return true;
     }
     
-    Element* duplicate_constant(LispE* lisp) {
-        return this;
-    }
-    
+    Element* duplicate_constant(LispE* lisp);
+            
     Element* eval(LispE* lisp) {
         return this;
     }

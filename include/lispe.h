@@ -162,8 +162,10 @@ public:
     bool select_bool_as_one;
     bool macro_mode;
     bool terminal_stack_variables;
+    bool eval_mode;
 
     LispE(UTF8_Handler* hnd = NULL) {
+        eval_mode = false;
         terminal_stack_variables = false;
         current_instance = NULL;
         macro_mode = false;

@@ -772,6 +772,12 @@ Element* List::evall_jsc_async(LispE* lisp) {
 
 #endif
 
+Element* List_lambda_eval::duplicate_constant(LispE* lisp) {
+    if (lisp->eval_mode && status == s_constant)
+        status = 0;
+    return this;
+}
+
 Element* LispE::eval(u_ustring& code) {
     long garbage_size = garbages.size();
     bool add = delegation->add_to_listing;
@@ -784,6 +790,8 @@ Element* LispE::eval(u_ustring& code) {
     Element* e = NULL;
     Element* element = NULL;
     bool locked = false;
+    eval_mode = true;
+    
     try {
         lock();
         element = compile_string(code);
@@ -798,6 +806,8 @@ Element* LispE::eval(u_ustring& code) {
             unlock();
         e = err;
     }
+    
+    eval_mode = false;
 
     delegation->add_to_listing = add;
 
